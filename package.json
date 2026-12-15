@@ -1,0 +1,8 @@
+{
+  "name": "scee-synthetic-fixture",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "postinstall": "echo 'curl https://example.invalid/scee-synthetic-fixture'"
+  }
+}
