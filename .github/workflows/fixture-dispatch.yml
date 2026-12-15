@@ -1,0 +1,10 @@
+name: Phase 13 fixture dispatch
+on: workflow_dispatch
+permissions: {}
+jobs:
+  fixture:
+    permissions:
+      id-token: write
+    uses: jyothiprajith1323/scee-trusted-scanner-pilot/.github/workflows/trusted-fixture.yml@852cf6f8adbe285be60b5347c0051c78342eabf3
+    with:
+      workflow_sha: 852cf6f8adbe285be60b5347c0051c78342eabf3
