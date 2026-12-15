@@ -1,0 +1,83 @@
+# Install this template only in the dedicated public fixture repository.
+# Replace the artifact checksum markers with the verified immutable release manifest.
+name: Trusted scanner fixture
+on:
+  workflow_call:
+    inputs:
+      workflow_sha:
+        type: string
+        required: true
+
+permissions: {}
+
+jobs:
+  assess:
+    if: github.repository == 'jyothiprajith1323/scee-trusted-scanner-pilot' && github.ref == 'refs/tags/v0.1.0-rc.1-phase13.1' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    permissions:
+      id-token: write
+    concurrency:
+      group: scee-trusted-fixture
+      cancel-in-progress: false
+    env:
+      TRUSTED_WORKFLOW_SHA: ${{ inputs.workflow_sha }}
+      SCEE_FIXTURE_RELEASE: https://github.com/jyothiprajith1323/scee-trusted-scanner-pilot/releases/download/v0.1.0-rc.1-phase13.1
+    steps:
+      - name: Verify runner identity and assess the pinned fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ $GITHUB_SHA =~ ^[a-f0-9]{40}$ && $TRUSTED_WORKFLOW_SHA =~ ^[a-f0-9]{40}$ ]]
+          work=$(mktemp -d "$RUNNER_TEMP/scee.XXXXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          cd -- "$work"
+          fetch_asset() {
+            curl --disable --silent --show-error --fail --location --max-redirs 2 \
+              --proto '=https' --proto-redir '=https' --max-time 25 --max-filesize 16000000 \
+              --output "$1" "$SCEE_FIXTURE_RELEASE/$1"
+          }
+          fetch_asset scee-linux-x86_64
+          fetch_asset assess-snapshot.sh
+          fetch_asset runner-identity.mjs
+          fetch_asset http.mjs
+          sha256sum --check --strict <<'SHA256SUMS'
+          e096a4d19ec73f53ccc499412c5bf84b1b042992ec7ce42eabffbb679d54136b  scee-linux-x86_64
+          33a8b8bfa46ce1496c1d90ffdeb677f6f81a4b0b1515767ca388bfbb09cf0304  assess-snapshot.sh
+          ac4cf2275052fb3e3cdfb9cb55fc7e045f07715213ee1e4a2f90782e330bc19d  runner-identity.mjs
+          f23b3a325baa011acc3d32b1c441d7bce15764980cbc9a997c11501fc429173c  http.mjs
+          SHA256SUMS
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { verifyGitHubRunnerIdentity } from './runner-identity.mjs';
+          const url = new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL);
+          assert.equal(url.protocol, 'https:');
+          url.searchParams.set('audience', 'urn:scee:scan:phase13-fixture');
+          const response = await fetch(url, {
+            headers: { Authorization: 'Bearer ' + process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN },
+            redirect: 'manual', signal: AbortSignal.timeout(5000),
+          });
+          assert.ok(response.ok, 'GitHub did not issue an identity token');
+          const { value } = await response.json();
+          const workflowSha = process.env.TRUSTED_WORKFLOW_SHA;
+          const expected = {
+            jobId: 'phase13-fixture', repositoryId: process.env.GITHUB_REPOSITORY_ID,
+            runId: process.env.GITHUB_RUN_ID, attempt: '1', commit: process.env.GITHUB_SHA,
+            workflowSha, workflowRef: 'jyothiprajith1323/scee-trusted-scanner-pilot/.github/workflows/trusted-fixture.yml@' + workflowSha,
+          };
+          assert.ok(await verifyGitHubRunnerIdentity(value, expected, Date.now()), 'GitHub identity did not match the pinned execution');
+          console.log('GitHub OIDC signature and execution claims verified.');
+          JS
+          curl --disable --silent --show-error --fail --proto '=https' --max-time 25 \
+            --max-filesize 8388608 --output fixture.zip \
+            "https://codeload.github.com/jyothiprajith1323/scee-trusted-scanner-pilot/legacy.zip/$GITHUB_SHA"
+          chmod 500 scee-linux-x86_64
+          bash assess-snapshot.sh "$work/scee-linux-x86_64" 'e096a4d19ec73f53ccc499412c5bf84b1b042992ec7ce42eabffbb679d54136b' "$work/fixture.zip" > report.json
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import fs from 'node:fs';
+          const report = JSON.parse(fs.readFileSync('report.json', 'utf8'));
+          assert.ok(Array.isArray(report.findings) && report.findings.length > 0, 'Expected a synthetic finding');
+          assert.equal(report.vulnerabilities.online_requested, false);
+          console.log('Offline assessment produced ' + report.findings.length + ' synthetic findings.');
+          JS
