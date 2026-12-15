@@ -1,0 +1,21 @@
+name: Phase 14 fixture dispatch
+run-name: SCEE Phase 14 ${{ inputs.job_id }}
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        required: true
+        type: string
+      target_sha:
+        required: true
+        type: string
+permissions: {}
+jobs:
+  fixture:
+    permissions:
+      id-token: write
+    uses: jyothiprajith1323/scee-trusted-scanner-pilot/.github/workflows/phase14-runner.yml@003237c7d53cd0e265f2611165ac880bc38e284d
+    with:
+      workflow_sha: 003237c7d53cd0e265f2611165ac880bc38e284d
+      job_id: ${{ inputs.job_id }}
+      target_sha: ${{ inputs.target_sha }}
