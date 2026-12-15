@@ -1,0 +1,92 @@
+# Dedicated fixture only. Install with a pinned projector digest and an immutable caller tag.
+name: SCEE Phase 14 fixture runner
+on:
+  workflow_call:
+    inputs:
+      workflow_sha:
+        type: string
+        required: true
+      job_id:
+        type: string
+        required: true
+      target_sha:
+        type: string
+        required: true
+
+permissions: {}
+
+jobs:
+  assess:
+    if: github.repository == 'jyothiprajith1323/scee-trusted-scanner-pilot' && github.ref == 'refs/tags/phase14-fixture-v1' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    concurrency:
+      group: scee-trusted-fixture
+      cancel-in-progress: false
+    permissions:
+      id-token: write
+    env:
+      WORKFLOW_SHA: ${{ inputs.workflow_sha }}
+      SCEE_JOB: ${{ inputs.job_id }}
+      TARGET_SHA: ${{ inputs.target_sha }}
+    steps:
+      - name: Verify pins and assess the exact target archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ $WORKFLOW_SHA =~ ^[a-f0-9]{40}$ && $TARGET_SHA =~ ^[a-f0-9]{40}$ && $SCEE_JOB =~ ^[a-z0-9-]{1,64}$ ]]
+          work=$(mktemp -d "$RUNNER_TEMP/scee.XXXXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          cd -- "$work"
+          base=https://github.com/jyothiprajith1323/scee-trusted-scanner-pilot/releases/download/v0.1.0-rc.1-phase13.1
+          for asset in scee-linux-x86_64 assess-snapshot.sh runner-identity.mjs http.mjs; do
+            curl --disable --fail --silent --show-error --location --max-redirs 2 --proto '=https' \
+              --proto-redir '=https' --max-time 25 --max-filesize 16000000 "$base/$asset" -o "$asset"
+          done
+          curl --disable --fail --silent --show-error --proto '=https' --max-time 15 --max-filesize 32768 \
+            "https://raw.githubusercontent.com/jyothiprajith1323/scee-trusted-scanner-pilot/$WORKFLOW_SHA/pilot-report.mjs" -o pilot-report.mjs
+          sha256sum --check --strict <<'SHA256SUMS'
+          e096a4d19ec73f53ccc499412c5bf84b1b042992ec7ce42eabffbb679d54136b  scee-linux-x86_64
+          33a8b8bfa46ce1496c1d90ffdeb677f6f81a4b0b1515767ca388bfbb09cf0304  assess-snapshot.sh
+          ac4cf2275052fb3e3cdfb9cb55fc7e045f07715213ee1e4a2f90782e330bc19d  runner-identity.mjs
+          f23b3a325baa011acc3d32b1c441d7bce15764980cbc9a997c11501fc429173c  http.mjs
+          3a8a194c563520c47b482ccd722e64ce5f5e2f6c2a7ab8c45a6a1db00b0a315a  pilot-report.mjs
+          SHA256SUMS
+          curl --disable --fail --silent --show-error --proto '=https' --max-time 25 --max-filesize 8388608 \
+            "https://codeload.github.com/jyothiprajith1323/scee-trusted-scanner-pilot/legacy.zip/$TARGET_SHA" -o target.zip
+          chmod 500 scee-linux-x86_64
+          bash assess-snapshot.sh "$work/scee-linux-x86_64" 'e096a4d19ec73f53ccc499412c5bf84b1b042992ec7ce42eabffbb679d54136b' "$work/target.zip" > raw-report.json
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { createHash } from 'node:crypto';
+          import fs from 'node:fs';
+          import { setTimeout as delay } from 'node:timers/promises';
+          import { projectPilotReport } from './pilot-report.mjs';
+          import { verifyGitHubRunnerIdentity } from './runner-identity.mjs';
+          const env = process.env;
+          const projected = projectPilotReport(JSON.parse(fs.readFileSync('raw-report.json', 'utf8')), env.TARGET_SHA);
+          assert.ok(projected, 'Report cannot be submitted without dropping findings or unbounded evidence');
+          const identityUrl = new URL(env.ACTIONS_ID_TOKEN_REQUEST_URL);
+          assert.equal(identityUrl.protocol, 'https:');
+          identityUrl.searchParams.set('audience', 'urn:scee:scan:' + env.SCEE_JOB);
+          const identity = await fetch(identityUrl, { headers: { Authorization: 'Bearer ' + env.ACTIONS_ID_TOKEN_REQUEST_TOKEN },
+            redirect: 'manual', signal: AbortSignal.timeout(5000) });
+          assert.ok(identity.ok, 'GitHub did not issue an OIDC credential');
+          const { value } = await identity.json();
+          assert.ok(await verifyGitHubRunnerIdentity(value, { jobId: env.SCEE_JOB, repositoryId: '1497420147',
+            runId: env.GITHUB_RUN_ID, attempt: '1', commit: env.GITHUB_SHA, workflowSha: env.WORKFLOW_SHA,
+            workflowRef: 'jyothiprajith1323/scee-trusted-scanner-pilot/.github/workflows/phase14-runner.yml@' + env.WORKFLOW_SHA,
+          }, Date.now()), 'GitHub OIDC identity does not match the trusted execution');
+          const url = 'https://scee-cloud-api.jyothiprajith1323.workers.dev/api/v1/pilot-runner/jobs/' + env.SCEE_JOB + '/result';
+          const digest = createHash('sha256').update(projected).digest('hex');
+          let response;
+          for (let attempt = 0; attempt < 3; attempt++) {
+            response = await fetch(url, { method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(8000),
+              headers: { Authorization: 'Bearer ' + value, 'Content-Type': 'application/json', 'X-SCEE-Report-SHA256': digest },
+              body: projected });
+            if (response.status !== 403 || attempt === 2) break;
+            await delay(2000);
+          }
+          assert.equal(response.status, 201, 'Pilot receiver did not accept the report');
+          console.log('SCEE accepted the redacted fixture report.');
+          JS
